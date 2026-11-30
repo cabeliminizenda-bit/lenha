@@ -3,6 +3,7 @@
 import prisma from '@/lib/prisma';
 import { createClient } from '@/utils/supabase/server';
 import { checkRateLimit, getClientIp } from '@/lib/rateLimit';
+import { getSessionUser } from '@/lib/session';
 
 const ALLOWED_PAYMENT_METHODS = ['STRIPE', 'PAYPAL', 'BANK_TRANSFER'] as const;
 const MAX_CART_LINES = 50;
@@ -231,18 +232,41 @@ export async function processCheckout(formData: FormData, cartItems: any[], fina
     const verifiedTotal = Math.round(serverTotal * 100) / 100;
 
     
-    // Find or link user
-    const supabase = await createClient();
-    const { data: { user: authUser } } = await supabase.auth.getUser();
+    // Find or link user (Priority: Native Neon session, safe fallback)
+    let authUserId: string | null = null;
+    let authUserEmail: string | null = null;
+
+    try {
+      const nativeSession = await getSessionUser();
+      if (nativeSession?.userId) {
+        authUserId = nativeSession.userId;
+        authUserEmail = nativeSession.email;
+      }
+    } catch (e) {
+      console.warn('[Checkout] Native session check error:', e);
+    }
+
+    if (!authUserId) {
+      try {
+        const supabase = await createClient();
+        const { data } = await supabase.auth.getUser();
+        if (data?.user) {
+          authUserId = data.user.id;
+          authUserEmail = data.user.email || null;
+        }
+      } catch {
+        // Supabase quota exceeded or disabled - ignore safely
+      }
+    }
 
     let user = null;
-    if (authUser) {
-      user = await prisma.user.findUnique({ where: { id: authUser.id } });
+    if (authUserId) {
+      user = await prisma.user.findUnique({ where: { id: authUserId } });
       if (!user) {
         user = await prisma.user.create({
           data: {
-            id: authUser.id,
-            email: authUser.email || email,
+            id: authUserId,
+            email: authUserEmail || email,
             role: 'CUSTOMER',
           }
         });
@@ -310,26 +334,30 @@ export async function processCheckout(formData: FormData, cartItems: any[], fina
     if (paymentMethod === 'STRIPE') {
       const stripeSecretKey = settingsMap['STRIPE_SECRET_KEY'];
       if (!stripeSecretKey || !stripeSecretKey.startsWith('sk_')) {
-        // Trigger live supervision alert (email + in-app)
-        const { sendAdminAlertEmail } = await import('@/lib/mailer');
-        const { createNotification } = await import('@/lib/notifications');
-        sendAdminAlertEmail({
-          title: "Tentativa de pagamento por Cartão (Stripe não configurado)",
-          message: `Um cliente (${email}) tentou pagar uma encomenda de ${verifiedTotal} € por Cartão de Crédito/Débito, mas o Stripe ainda não está configurado na administração.`,
-          details: { Cliente: email, Montante: `${verifiedTotal} €`, 'País': effectiveCountry }
-        }).catch(e => console.error('[Supervision Live] Email alert error:', e));
+        // Trigger live supervision alert (email + in-app safely)
+        try {
+          const { sendAdminAlertEmail } = await import('@/lib/mailer');
+          const { createNotification } = await import('@/lib/notifications');
+          sendAdminAlertEmail({
+            title: "Tentativa de pagamento por Cartão (Stripe não configurado)",
+            message: `Um cliente (${email}) tentou pagar uma encomenda de ${verifiedTotal} € por Cartão de Crédito/Débito, mas o Stripe ainda não está configurado na administração.`,
+            details: { Cliente: email, Montante: `${verifiedTotal} €`, 'País': effectiveCountry }
+          }).catch(e => console.error('[Supervision Live] Email alert error:', e));
 
-        createNotification({
-          isAdmin: true,
-          type: 'SYSTEM',
-          message: JSON.stringify({
-            key: 'gateway_not_configured',
-            gateway: 'Stripe (Cartão)',
-            email,
-            amount: `${verifiedTotal} €`
-          }),
-          link: '/admin/settings/payments'
-        }).catch(e => console.error('[Supervision Live] Admin notif error:', e));
+          createNotification({
+            isAdmin: true,
+            type: 'SYSTEM',
+            message: JSON.stringify({
+              key: 'gateway_not_configured',
+              gateway: 'Stripe (Cartão)',
+              email,
+              amount: `${verifiedTotal} €`
+            }),
+            link: '/admin/settings/payments'
+          }).catch(e => console.error('[Supervision Live] Admin notif error:', e));
+        } catch (e) {
+          console.warn('[Checkout] Stripe alert error:', e);
+        }
 
         return {
           error: "payment_unavailable",
@@ -341,26 +369,30 @@ export async function processCheckout(formData: FormData, cartItems: any[], fina
       const paypalClientId = settingsMap['PAYPAL_CLIENT_ID'];
       const paypalSecret = settingsMap['PAYPAL_SECRET'];
       if (!paypalClientId || !paypalSecret) {
-        // Trigger live supervision alert (email + in-app)
-        const { sendAdminAlertEmail } = await import('@/lib/mailer');
-        const { createNotification } = await import('@/lib/notifications');
-        sendAdminAlertEmail({
-          title: "Tentativa de pagamento PayPal (Não configurado)",
-          message: `Um cliente (${email}) tentou pagar uma encomenda de ${verifiedTotal} € via PayPal, mas o PayPal ainda não está configurado na administração.`,
-          details: { Cliente: email, Montante: `${verifiedTotal} €`, 'País': effectiveCountry }
-        }).catch(e => console.error('[Supervision Live] Email alert error:', e));
+        // Trigger live supervision alert (email + in-app safely)
+        try {
+          const { sendAdminAlertEmail } = await import('@/lib/mailer');
+          const { createNotification } = await import('@/lib/notifications');
+          sendAdminAlertEmail({
+            title: "Tentativa de pagamento PayPal (Não configurado)",
+            message: `Um cliente (${email}) tentou pagar uma encomenda de ${verifiedTotal} € via PayPal, mas o PayPal ainda não está configurado na administração.`,
+            details: { Cliente: email, Montante: `${verifiedTotal} €`, 'País': effectiveCountry }
+          }).catch(e => console.error('[Supervision Live] Email alert error:', e));
 
-        createNotification({
-          isAdmin: true,
-          type: 'SYSTEM',
-          message: JSON.stringify({
-            key: 'gateway_not_configured',
-            gateway: 'PayPal',
-            email,
-            amount: `${verifiedTotal} €`
-          }),
-          link: '/admin/settings/payments'
-        }).catch(e => console.error('[Supervision Live] Admin notif error:', e));
+          createNotification({
+            isAdmin: true,
+            type: 'SYSTEM',
+            message: JSON.stringify({
+              key: 'gateway_not_configured',
+              gateway: 'PayPal',
+              email,
+              amount: `${verifiedTotal} €`
+            }),
+            link: '/admin/settings/payments'
+          }).catch(e => console.error('[Supervision Live] Admin notif error:', e));
+        } catch (e) {
+          console.warn('[Checkout] PayPal alert error:', e);
+        }
 
         return {
           error: "payment_unavailable",
