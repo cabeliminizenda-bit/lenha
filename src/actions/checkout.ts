@@ -50,13 +50,13 @@ export async function validateCoupon(code: string, customerEmail?: string) {
       }
     }
 
-    return { 
-      success: true, 
+    return {
+      success: true,
       coupon: {
         code: coupon.code,
         type: coupon.type,
         value: coupon.value
-      } 
+      }
     };
   } catch (error) {
     console.error("Coupon validation error:", error);
@@ -80,7 +80,7 @@ export async function processCheckout(formData: FormData, cartItems: any[], fina
     const shippingMethodId = formData.get('shippingMethod') as string;
     const shipToDifferentAddress = formData.get('shipToDifferentAddress') === 'on';
     const shippingCountry = formData.get('shippingCountry') as string;
-    
+
     const effectiveCountry = shipToDifferentAddress ? shippingCountry : country;
 
     // ===== INPUT VALIDATION (never trust the client) =====
@@ -142,7 +142,7 @@ export async function processCheckout(formData: FormData, cartItems: any[], fina
     }
 
     const shippingRate = validZone.methods[0].rate;
-    
+
     // ===== SERVER-SIDE PRICE VERIFICATION =====
     // Never trust client-provided prices. Fetch real prices from database.
     const productIds = [...new Set(cartItems.map((item: any) => item.productId as string))];
@@ -231,7 +231,7 @@ export async function processCheckout(formData: FormData, cartItems: any[], fina
     // Round to 2 decimal places to avoid floating point issues
     const verifiedTotal = Math.round(serverTotal * 100) / 100;
 
-    
+
     // Find or link user (Priority: Native Neon session, safe fallback)
     let authUserId: string | null = null;
     let authUserEmail: string | null = null;
@@ -427,64 +427,64 @@ export async function processCheckout(formData: FormData, cartItems: any[], fina
       const stripeSecretKey = settingsMap['STRIPE_SECRET_KEY'];
       try {
         const { default: Stripe } = await import('stripe');
-      const stripe = new Stripe(stripeSecretKey);
-      const currency = storeCurrencyCode.toLowerCase();
+        const stripe = new Stripe(stripeSecretKey);
+        const currency = storeCurrencyCode.toLowerCase();
 
-      const lineItems: any[] = verifiedItems.map(item => ({
-        price_data: {
-          currency,
-          product_data: {
-            name: item.title,
-            images: item.image && /^https:\/\//.test(item.image) ? [item.image] : [],
-          },
-          unit_amount: Math.round(item.price * 100),
-        },
-        quantity: item.quantity,
-      }));
-
-      // Charge shipping (amount paid == order total)
-      if (shippingRate > 0) {
-        lineItems.push({
+        const lineItems: any[] = verifiedItems.map(item => ({
           price_data: {
             currency,
-            product_data: { name: `Versand (${validZone.methods[0].type})` },
-            unit_amount: Math.round(shippingRate * 100),
+            product_data: {
+              name: item.title,
+              images: item.image && /^https:\/\//.test(item.image) ? [item.image] : [],
+            },
+            unit_amount: Math.round(item.price * 100),
           },
-          quantity: 1,
+          quantity: item.quantity,
+        }));
+
+        // Charge shipping (amount paid == order total)
+        if (shippingRate > 0) {
+          lineItems.push({
+            price_data: {
+              currency,
+              product_data: { name: `Versand (${validZone.methods[0].type})` },
+              unit_amount: Math.round(shippingRate * 100),
+            },
+            quantity: 1,
+          });
+        }
+
+        // Apply the server-verified coupon discount on Stripe as well
+        let discounts: any[] | undefined;
+        const discountCents = Math.round(discountAmount * 100);
+        if (discountCents > 0) {
+          const stripeCoupon = await stripe.coupons.create({
+            amount_off: discountCents,
+            currency,
+            duration: 'once',
+            max_redemptions: 1,
+            name: couponCode ? `Gutschein ${couponCode.toUpperCase()}` : 'Rabatt',
+          });
+          discounts = [{ coupon: stripeCoupon.id }];
+        }
+
+        const session = await stripe.checkout.sessions.create({
+          payment_method_types: ['card'],
+          line_items: lineItems,
+          ...(discounts ? { discounts } : {}),
+          mode: 'payment',
+          success_url: `${baseUrl}/checkout/success?orderId=${order.id}`,
+          cancel_url: `${baseUrl}/checkout?error=stripe_cancelled&method=STRIPE`,
+          client_reference_id: order.id,
+          customer_email: user.email,
         });
-      }
 
-      // Apply the server-verified coupon discount on Stripe as well
-      let discounts: any[] | undefined;
-      const discountCents = Math.round(discountAmount * 100);
-      if (discountCents > 0) {
-        const stripeCoupon = await stripe.coupons.create({
-          amount_off: discountCents,
-          currency,
-          duration: 'once',
-          max_redemptions: 1,
-          name: couponCode ? `Gutschein ${couponCode.toUpperCase()}` : 'Rabatt',
+        await prisma.order.update({
+          where: { id: order.id },
+          data: { stripeSessionId: session.id }
         });
-        discounts = [{ coupon: stripeCoupon.id }];
-      }
 
-      const session = await stripe.checkout.sessions.create({
-        payment_method_types: ['card'],
-        line_items: lineItems,
-        ...(discounts ? { discounts } : {}),
-        mode: 'payment',
-        success_url: `${baseUrl}/checkout/success?orderId=${order.id}`,
-        cancel_url: `${baseUrl}/checkout?error=stripe_cancelled&method=STRIPE`,
-        client_reference_id: order.id,
-        customer_email: user.email,
-      });
-
-      await prisma.order.update({
-        where: { id: order.id },
-        data: { stripeSessionId: session.id }
-      });
-
-      return { success: true, orderId: order.id, redirectUrl: session.url };
+        return { success: true, orderId: order.id, redirectUrl: session.url };
       } catch (stripeErr: any) {
         console.error("Stripe payment error:", stripeErr);
         return {
@@ -493,11 +493,11 @@ export async function processCheckout(formData: FormData, cartItems: any[], fina
           fallbackPaymentMethod: getFallbackPayment(),
         };
       }
-    } 
+    }
     else if (paymentMethod === 'PAYPAL') {
       const paypalClientId = settingsMap['PAYPAL_CLIENT_ID'];
       const paypalSecret = settingsMap['PAYPAL_SECRET'];
-      
+
       const auth = Buffer.from(`${paypalClientId}:${paypalSecret}`).toString('base64');
       const tokenRes = await fetch('https://api-m.paypal.com/v1/oauth2/token', {
         method: 'POST',
@@ -507,7 +507,7 @@ export async function processCheckout(formData: FormData, cartItems: any[], fina
           'Content-Type': 'application/x-www-form-urlencoded'
         }
       });
-      
+
       const tokenData = await tokenRes.json();
       if (!tokenData.access_token) {
         return {
@@ -538,10 +538,10 @@ export async function processCheckout(formData: FormData, cartItems: any[], fina
           }
         })
       });
-      
+
       const orderData = await orderRes.json();
       const approveLink = orderData.links?.find((l: any) => l.rel === 'approve');
-      
+
       if (approveLink) {
         return { success: true, orderId: order.id, redirectUrl: approveLink.href };
       } else {
@@ -551,12 +551,12 @@ export async function processCheckout(formData: FormData, cartItems: any[], fina
           fallbackPaymentMethod: getFallbackPayment(),
         };
       }
-    } 
+    }
     else {
       // BANK_TRANSFER — Finalize immediately (no online payment to confirm)
       const { finalizeOrder } = await import('@/lib/orderFinalizer');
       finalizeOrder(order.id).catch(e => console.error('Bank transfer finalization failed', e));
-      
+
       return { success: true, orderId: order.id, redirectUrl: '/checkout/success?orderId=' + order.id };
     }
 
